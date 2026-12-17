@@ -9,13 +9,13 @@ from rapidfuzz import fuzz, process
 
 ITEM_LINE_RE = re.compile(
     r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9\-\s&'\./()]*?)\s+"
-    r"(?P<price>[-+$]?\d{1,3}(?:,\d{3})*(?:\.\d{2})?)\s*$"
+    r"(?P<price>[-+$₹€£¥]?\d{1,3}(?:,\d{3})*(?:\.\d{2})?)\s*$"
 )
 QTY_HINT_RE = re.compile(r"\b(?:(?:x|qty)\s*(?P<qty>\d+)|(?P<qty2>\d+)\s*x)\b", re.IGNORECASE)
 SUMMARY_LINE_RE = re.compile(
     r"^\s*(?P<label>sub\s*total|sales\s+tax|tax|vat|gst|hst|grand\s+total|"
     r"amount\s+due|balance\s+due|total)\s*:?\s*"
-    r"(?P<amount>[-+]?(?:\$\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{2})?)\s*$",
+    r"(?P<amount>[-+]?(?:[$₹€£¥]\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{2})?)\s*$",
     re.IGNORECASE,
 )
 MONEY = Decimal("0.01")
@@ -39,7 +39,10 @@ def _money(value: Any) -> Decimal:
 
 
 def _to_decimal(value: str) -> Decimal:
-    cleaned = value.replace(",", "").replace("$", "").replace("USD", "").strip()
+    cleaned = value.replace(",", "")
+    for token in ("$", "₹", "€", "£", "¥", "USD", "INR", "EUR", "GBP", "JPY"):
+        cleaned = cleaned.replace(token, "")
+    cleaned = cleaned.strip()
     return _money(cleaned.removeprefix("+"))
 
 

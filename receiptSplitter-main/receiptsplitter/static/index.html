@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Receipt Splitter</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="confettiContainer" class="confetti-container" aria-hidden="true"></div>
+
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">RS</div>
+        <div>
+          <h1>Receipt Splitter</h1>
+          <div class="subtitle">Private local OCR &amp; cent-accurate bill splitting</div>
+        </div>
+      </div>
+
+      <div class="toolbar no-print">
+        <div class="control-group" title="Currency">
+          <label for="currencySelect" class="sr-only">Currency</label>
+          <select id="currencySelect" aria-label="Currency">
+            <option value="$">$ USD</option>
+            <option value="₹">₹ INR</option>
+            <option value="€">€ EUR</option>
+            <option value="£">£ GBP</option>
+            <option value="¥">¥ JPY</option>
+          </select>
+        </div>
+
+        <button class="btn secondary" id="aiJumpBtn" type="button" title="Jump to AI Assistant">✦ AI Split</button>
+        <button class="btn secondary" id="undoBtn" type="button" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+        <button class="btn secondary" id="redoBtn" type="button" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+        <button class="btn secondary" id="historyBtn" type="button">Saved Splits</button>
+        <button class="btn secondary" id="themeBtn" type="button" title="Toggle Dark/Light mode">☀ Light</button>
+        <button class="btn secondary" id="printBtn" type="button">Print / PDF</button>
+        <button class="btn danger" id="resetBtn" type="button">Reset</button>
+      </div>
+    </header>
+
+    <div class="grid grid-2">
+      <!-- 1. Load Receipt & Preview -->
+      <section class="card">
+        <div class="card-header">
+          <h2>1. Load Receipt</h2>
+          <div class="preset-bar no-print">
+            <select id="presetSelect" aria-label="Sample presets">
+              <option value="">Sample presets…</option>
+              <option value="bistro">Corner Bistro ($)</option>
+              <option value="brunch">Cafe Brunch (₹)</option>
+              <option value="movie">Movie &amp; Snacks (€)</option>
+            </select>
+            <button class="btn secondary small-btn" id="loadPresetBtn" type="button">Load</button>
+          </div>
+        </div>
+
+        <div class="tabs no-print">
+          <button class="tab-btn active" id="tabText" type="button">Paste Text</button>
+          <button class="tab-btn" id="tabImage" type="button">Upload Image (OCR)</button>
+        </div>
+
+        <div id="panelText" class="no-print">
+          <textarea id="receiptText" placeholder="Paste receipt lines here, e.g.&#10;Coffee 4.50&#10;2x Taco 8.00&#10;Subtotal 12.50&#10;Tax 1.00&#10;Total 13.50"></textarea>
+          <div class="row-actions">
+            <button class="btn primary" id="parseTextBtn" type="button">Parse Text</button>
+          </div>
+        </div>
+
+        <div id="panelImage" class="hidden no-print">
+          <div class="dropzone" id="dropzone">
+            <div>Drop a PNG or JPEG receipt photo here, or click to choose a file</div>
+            <div class="small" id="fileNameLabel" style="margin-top:6px;"></div>
+            <input type="file" id="imageInput" accept="image/png,image/jpeg" class="hidden" />
+          </div>
+          <div class="row-actions">
+            <button class="btn primary" id="parseImageBtn" type="button" disabled>Run OCR &amp; Parse</button>
+          </div>
+        </div>
+
+        <div id="previewBox" class="preview-box hidden no-print">
+          <div class="preview-toolbar">
+            <span class="small">Local Image Preview (not stored on server)</span>
+            <div class="preview-controls">
+              <button class="btn secondary small-btn" id="zoomOutBtn" type="button" title="Zoom out">−</button>
+              <button class="btn secondary small-btn" id="zoomResetBtn" type="button" title="Reset view">100%</button>
+              <button class="btn secondary small-btn" id="zoomInBtn" type="button" title="Zoom in">+</button>
+              <button class="btn secondary small-btn" id="rotateBtn" type="button" title="Rotate 90°">⟳</button>
+            </div>
+          </div>
+          <div class="preview-viewport">
+            <img id="previewImg" alt="Uploaded receipt preview" />
+          </div>
+        </div>
+
+        <div id="statusBox" class="status"></div>
+      </section>
+
+      <!-- 2. Totals, Extras & Reconciliation -->
+      <section class="card">
+        <div class="card-header">
+          <h2>2. Totals &amp; Bill Extras</h2>
+          <label class="toggle-inline no-print">
+            <input type="checkbox" id="taxIncluded" />
+            <span>Tax included in prices</span>
+          </label>
+        </div>
+
+        <div class="extras-grid no-print">
+          <div class="extra-field">
+            <label for="tipValue">Tip / Service Charge</label>
+            <div class="input-group">
+              <input type="number" id="tipValue" min="0" step="0.01" value="0" />
+              <select id="tipMode" aria-label="Tip mode">
+                <option value="percent">%</option>
+                <option value="flat">Flat</option>
+              </select>
+            </div>
+          </div>
+          <div class="extra-field">
+            <label for="discountValue">Discount / Promo</label>
+            <div class="input-group">
+              <input type="number" id="discountValue" min="0" step="0.01" value="0" />
+              <select id="discountMode" aria-label="Discount mode">
+                <option value="percent">%</option>
+                <option value="flat">Flat</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="totals-box" id="totalsBox">
+          <div class="metric"><div class="label">Subtotal</div><div class="val" id="calcSubtotal">$0.00</div></div>
+          <div class="metric"><div class="label">Tax</div><div class="val" id="calcTax">$0.00</div></div>
+          <div class="metric"><div class="label">Tip</div><div class="val" id="calcTip">$0.00</div></div>
+          <div class="metric"><div class="label">Discount</div><div class="val" id="calcDiscount">-$0.00</div></div>
+          <div class="metric accent"><div class="label">Grand Total</div><div class="val" id="calcGrand">$0.00</div></div>
+          <div class="metric"><div class="label">Receipt Total</div><div class="val" id="expTotal">—</div></div>
+        </div>
+
+        <div id="validationList" class="validation-box">Load a receipt to see validation checks.</div>
+      </section>
+    </div>
+
+    <!-- AI Auto-Split Assistant -->
+    <section class="card ai-card no-print" id="aiAssistantCard" style="margin-top:16px;">
+      <div class="card-header">
+        <div class="ai-title-wrap">
+          <h2>✦ AI Auto-Split Assistant</h2>
+          <span class="ai-badge">Prototype • Local AI</span>
+        </div>
+        <span class="small">Runs 100% locally via fuzzy matching &amp; rule heuristics</span>
+      </div>
+
+      <div class="ai-prompt-row">
+        <input type="text" id="aiPromptInput" placeholder="e.g. Alex had pizza, split starters evenly, Sam paid, add 10% tip..." />
+        <button class="btn secondary hidden" id="aiMicBtn" type="button" title="Voice input">🎤</button>
+        <button class="btn primary" id="aiRunBtn" type="button">Auto-Split</button>
+      </div>
+
+      <div class="ai-strategies">
+        <button class="pill ai-strategy-btn" data-strategy="smart_auto" type="button">Smart Auto-Split</button>
+        <button class="pill ai-strategy-btn" data-strategy="shared_starters" type="button">Split Starters</button>
+        <button class="pill ai-strategy-btn" data-strategy="fairness_balance" type="button">Fairness Balance</button>
+        <button class="pill ai-strategy-btn" data-strategy="veg_vs_nonveg" type="button">Veg vs Non-Veg</button>
+        <button class="pill ai-strategy-btn" data-strategy="split_remaining" type="button">Split Remaining</button>
+      </div>
+
+      <div id="aiFollowups" class="ai-followups"></div>
+      <div id="aiLog" class="ai-log hidden"></div>
+
+      <div id="aiShimmer" class="ai-shimmer hidden">Analyzing receipt items &amp; instructions locally…</div>
+
+      <div id="aiPreviewDrawer" class="ai-preview hidden">
+        <div class="ai-preview-head">
+          <strong>Proposed Split Plan (Preview — not applied yet)</strong>
+          <div class="ai-preview-actions">
+            <button class="btn primary small-btn" id="aiApplyAllBtn" type="button">Apply Plan</button>
+            <button class="btn secondary small-btn" id="aiApplyHighBtn" type="button">Apply High-Confidence Only</button>
+            <button class="btn danger small-btn" id="aiDiscardBtn" type="button">Discard</button>
+          </div>
+        </div>
+        <div id="aiWarnings" class="ai-warnings"></div>
+        <div id="aiDeltaGrid" class="ai-delta-grid"></div>
+        <div id="aiExplanations" class="ai-explanations"></div>
+      </div>
+    </section>
+
+    <!-- 3. Items & People Assignment -->
+    <section class="card" style="margin-top:16px;">
+      <div class="card-header">
+        <div>
+          <h2>3. Items &amp; Quick-Assign Brush</h2>
+          <div class="small" id="qtyModeHint">
+            Mode: <strong>Printed Line Total</strong> — Line Total is the exact receipt value.
+          </div>
+        </div>
+        <div class="qty-mode-toggle no-print" role="group" aria-label="Quantity calculation mode">
+          <button class="mode-btn active" id="modePrintedBtn" type="button">Printed Line Total</button>
+          <button class="mode-btn" id="modeUnitBtn" type="button">Qty × Unit Price</button>
+        </div>
+      </div>
+
+      <div class="people-bar no-print">
+        <div class="chips" id="peopleChips"></div>
+        <div class="add-person-form">
+          <input type="text" id="newPersonInput" placeholder="Add person…" maxlength="40" />
+          <button class="btn secondary" id="addPersonBtn" type="button">+ Add</button>
+        </div>
+      </div>
+
+      <div class="bulk-bar no-print">
+        <div class="bulk-actions">
+          <button class="btn secondary small-btn" id="splitEvenBtn" type="button">Split All Evenly</button>
+          <button class="btn secondary small-btn" id="assignUnassignedBtn" type="button">Assign Unassigned → Active</button>
+          <button class="btn primary small-btn" id="addRowBtn" type="button">+ Add Item</button>
+        </div>
+        <div class="filter-bar">
+          <div class="filter-pills" id="filterPills">
+            <button class="pill active" data-filter="all" type="button">All</button>
+            <button class="pill" data-filter="unassigned" type="button">Unassigned</button>
+            <button class="pill" data-filter="shared" type="button">Shared</button>
+            <button class="pill" data-filter="taxfree" type="button">Tax-Free</button>
+          </div>
+          <input type="search" id="searchInput" placeholder="Search items…" class="search-input" />
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-label">
+          <span id="progressText">0 of 0 assigned</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:42px;">ID</th>
+              <th>Item</th>
+              <th style="width:76px;">Qty</th>
+              <th id="unitPriceColHeader" class="hidden" style="width:104px;">Unit Price</th>
+              <th style="width:110px;">Line Total</th>
+              <th style="width:62px;text-align:center;">Tax?</th>
+              <th>Assigned &amp; Weighted Shares</th>
+              <th class="no-print" style="width:44px;"></th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody">
+            <tr><td colspan="8" class="small">No items loaded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. Per-Person Split, Donut Chart & Settle Up -->
+    <div class="grid grid-2" style="margin-top:16px;">
+      <section class="card">
+        <h2>4. Per-Person Breakdown</h2>
+        <div class="split-visual">
+          <div class="donut-wrap">
+            <svg id="donutSvg" viewBox="0 0 220 220" class="donut-svg" aria-label="Per-person share chart"></svg>
+            <div class="donut-center">
+              <div class="small">Total</div>
+              <div id="donutCenterTotal" class="donut-total">$0.00</div>
+            </div>
+            <div id="donutTooltip" class="donut-tooltip hidden"></div>
+          </div>
+          <div id="personCards" class="person-cards">
+            <div class="small">Assign items to see per-person cards.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>5. Who Paid &amp; Settle Up</h2>
+          <div class="export-actions no-print">
+            <button class="btn secondary small-btn" id="copySummaryBtn" type="button">Copy Summary</button>
+            <button class="btn secondary small-btn" id="exportCsvBtn" type="button">Export CSV</button>
+          </div>
+        </div>
+
+        <div class="payer-controls no-print">
+          <div class="payer-mode-tabs">
+            <button class="pill active" id="singlePayerBtn" type="button">Single Payer</button>
+            <button class="pill" id="multiPayerBtn" type="button">Multiple Payers</button>
+          </div>
+          <div id="singlePayerBox" class="payer-row">
+            <label for="singlePayerSelect" class="small">Paid by:</label>
+            <select id="singlePayerSelect"></select>
+          </div>
+          <div id="multiPayerBox" class="multi-payer-box hidden"></div>
+        </div>
+
+        <div id="upiBox" class="upi-box hidden no-print">
+          <label for="upiIdInput" class="small">Recipient UPI ID (for ₹ settlements):</label>
+          <div class="input-group" style="margin-top:4px;">
+            <input type="text" id="upiIdInput" placeholder="e.g. alex@okicici" />
+            <button class="btn secondary small-btn" id="copyUpiBtn" type="button">Copy UPI Msg</button>
+          </div>
+        </div>
+
+        <div id="settlementList" class="settlement-list">
+          <div class="small">Assign items and select who paid to calculate transfers.</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Saved Splits Drawer -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden no-print"></div>
+  <aside id="historyDrawer" class="drawer hidden no-print" aria-label="Saved Splits History">
+    <div class="drawer-header">
+      <h3>Saved Splits History</h3>
+      <button class="btn secondary small-btn" id="closeDrawerBtn" type="button">×</button>
+    </div>
+    <div class="drawer-save">
+      <input type="text" id="saveSplitName" placeholder="Label (e.g. Friday Dinner)" />
+      <button class="btn primary small-btn" id="saveSplitBtn" type="button">Save Current</button>
+    </div>
+    <div id="historyList" class="history-list"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

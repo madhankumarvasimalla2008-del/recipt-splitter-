@@ -42,6 +42,7 @@ dev = [
 
 [project.scripts]
 receipt-splitter = "receiptsplitter.server:main"
+receipt-splitter-web = "receiptsplitter.web:main"
 
 [project.urls]
 Repository = "https://github.com/gauravsdama/receiptSplitter"

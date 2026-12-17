@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from functools import lru_cache
@@ -178,13 +179,34 @@ def configured_ocr_engine() -> str:
     return engine
 
 
+def _configure_windows_tesseract(pytesseract_mod: Any) -> None:
+    if os.name != "nt" or shutil.which("tesseract"):
+        return
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Tesseract-OCR"
+        / "tesseract.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Tesseract-OCR"
+        / "tesseract.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Tesseract-OCR" / "tesseract.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            pytesseract_mod.pytesseract.tesseract_cmd = str(candidate)
+            return
+
+
 def _tesseract_text(path: Path, timeout_seconds: float) -> str:
     import pytesseract
 
+    _configure_windows_tesseract(pytesseract)
     try:
         return str(
             pytesseract.image_to_string(str(path), config="--psm 6", timeout=timeout_seconds)
         )
+    except pytesseract.TesseractNotFoundError as cause:
+        raise ReceiptProcessingError("Tesseract OCR is not installed or not on PATH.") from cause
     except RuntimeError as cause:
         raise ReceiptTimeoutError("Tesseract did not finish within the OCR time limit.") from cause
 
