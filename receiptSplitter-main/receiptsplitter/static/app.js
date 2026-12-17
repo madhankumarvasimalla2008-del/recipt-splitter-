@@ -632,9 +632,20 @@
       return;
     }
 
+    const assignedCount = (currentState.rows || []).filter(
+      (r) => Object.keys(r.shares || {}).length > 0
+    ).length;
+    if (assignedCount === 0) {
+      list.innerHTML = '<div class="small">Assign items to calculate transfers.</div>';
+      return;
+    }
+
     const transfers = computeSettlements(currentState);
     if (transfers.length === 0) {
-      list.innerHTML = '<div class="small">All settled — no transfers needed.</div>';
+      const hasUnassigned = (currentState.unassigned_row_ids || []).length > 0;
+      list.innerHTML = hasUnassigned
+        ? '<div class="small">Assign items to calculate transfers.</div>'
+        : '<div class="small">All settled — no transfers needed.</div>';
       return;
     }
 
@@ -1134,6 +1145,28 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  function allocateCents(totalCents, weights) {
+    const entries = Object.entries(weights);
+    const weightTotal = entries.reduce((sum, [, w]) => sum + w, 0);
+    const out = {};
+    if (totalCents <= 0 || weightTotal <= 0) {
+      entries.forEach(([k]) => { out[k] = 0; });
+      return out;
+    }
+    const raw = entries.map(([name, w]) => {
+      const exact = (totalCents * w) / weightTotal;
+      const floored = Math.floor(exact);
+      return { name, floored, rem: exact - floored };
+    });
+    raw.forEach((r) => { out[r.name] = r.floored; });
+    const remaining = totalCents - raw.reduce((s, r) => s + r.floored, 0);
+    raw.sort((a, b) => (b.rem - a.rem) || b.name.localeCompare(a.name));
+    for (let i = 0; i < remaining; i++) {
+      out[raw[i].name] += 1;
+    }
+    return out;
+  }
+
   function estimatePersonTotalsAfterPlan(plan, highOnly = false) {
     const rows = currentState?.rows || [];
     const allowedIds = new Set(
@@ -1141,21 +1174,66 @@
         .filter((e) => !highOnly || e.confidence === "high")
         .map((e) => String(e.item_id))
     );
-    const totals = {};
-    (plan.proposed_people || people).forEach((p) => { totals[p] = 0; });
+
+    const baseCents = {};
+    const taxableCents = {};
+    let subtotalCents = 0;
+    let unassignedCount = 0;
+
+    (plan.proposed_people || people).forEach((p) => {
+      baseCents[p] = 0;
+      taxableCents[p] = 0;
+    });
 
     rows.forEach((row) => {
       const sid = String(row.item_id);
+      const lineCents = Math.round(Number(row.line_total) * 100);
+      subtotalCents += lineCents;
+
       const useProposed = plan.proposed_assignments?.[sid] && (!highOnly || allowedIds.has(sid));
-      const shares = useProposed ? plan.proposed_assignments[sid] : (row.shares || {});
-      const weightSum = Object.values(shares).reduce((a, b) => a + b, 0);
-      if (weightSum > 0) {
-        Object.entries(shares).forEach(([p, w]) => {
-          totals[p] = (totals[p] || 0) + Number(row.line_total) * (w / weightSum);
-        });
-      }
+      const rawShares = useProposed ? plan.proposed_assignments[sid] : (row.shares || {});
+      const hasAssigned = Object.keys(rawShares).length > 0;
+      if (!hasAssigned) unassignedCount += 1;
+
+      const shares = hasAssigned ? rawShares : { "(unassigned)": 1 };
+      const splitBase = allocateCents(lineCents, shares);
+      const taxApplies = (sid in (plan.proposed_tax_applies || {}) && (!highOnly || allowedIds.has(sid)))
+        ? Boolean(plan.proposed_tax_applies[sid])
+        : Boolean(row.tax_applies);
+
+      Object.entries(splitBase).forEach(([p, c]) => {
+        baseCents[p] = (baseCents[p] || 0) + c;
+        if (taxApplies) taxableCents[p] = (taxableCents[p] || 0) + c;
+      });
     });
-    return totals;
+
+    const ex = plan.proposed_extras || {};
+    const taxIncluded = "tax_included" in ex ? Boolean(ex.tax_included) : Boolean(currentState?.tax_included);
+    const taxTotalCents = taxIncluded ? 0 : Math.round(Number(currentState?.expected?.tax || 0) * 100);
+
+    const tipMode = ex.tip_mode || currentState?.extras?.tip_mode || "percent";
+    const tipVal = Number("tip_value" in ex ? ex.tip_value : (currentState?.extras?.tip_value || 0));
+    const discMode = ex.discount_mode || currentState?.extras?.discount_mode || "percent";
+    const discVal = Number("discount_value" in ex ? ex.discount_value : (currentState?.extras?.discount_value || 0));
+
+    const tipCents = subtotalCents > 0
+      ? (tipMode === "percent" ? Math.round((subtotalCents * tipVal) / 100) : Math.max(0, Math.round(tipVal * 100)))
+      : 0;
+    let discCents = subtotalCents > 0
+      ? (discMode === "percent" ? Math.round((subtotalCents * discVal) / 100) : Math.max(0, Math.round(discVal * 100)))
+      : 0;
+    discCents = Math.min(discCents, subtotalCents);
+
+    const taxByPerson = allocateCents(taxTotalCents, taxableCents);
+    const tipByPerson = allocateCents(tipCents, baseCents);
+    const discByPerson = allocateCents(discCents, baseCents);
+
+    const totals = {};
+    Object.entries(baseCents).forEach(([p, subC]) => {
+      const totalC = subC + (taxByPerson[p] || 0) + (tipByPerson[p] || 0) - (discByPerson[p] || 0);
+      totals[p] = totalC / 100;
+    });
+    return { totals, unassignedCount };
   }
 
   function renderAiPreview(plan) {
@@ -1180,16 +1258,25 @@
     const deltaGrid = $("aiDeltaGrid");
     deltaGrid.innerHTML = "";
     const before = currentState?.per_person || {};
-    const after = estimatePersonTotalsAfterPlan(plan, false);
-    const allNames = Array.from(new Set([...Object.keys(before).filter((k) => k !== "(unassigned)"), ...Object.keys(after)]));
+    const { totals: after, unassignedCount } = estimatePersonTotalsAfterPlan(plan, false);
+    const allNames = Array.from(new Set([
+      ...Object.keys(before).filter((k) => k !== "(unassigned)"),
+      ...Object.keys(after).filter((k) => k !== "(unassigned)"),
+    ]));
     allNames.forEach((name) => {
-      const oldVal = before[name]?.subtotal || 0;
+      const oldVal = before[name]?.total || 0;
       const newVal = after[name] || 0;
       const card = document.createElement("div");
       card.className = "ai-delta-card";
       card.innerHTML = `<strong>${escapeHtml(name)}</strong><div>${fmt(oldVal)} → <strong>${fmt(newVal)}</strong></div>`;
       deltaGrid.appendChild(card);
     });
+    if (unassignedCount > 0) {
+      const badgeCard = document.createElement("div");
+      badgeCard.className = "ai-delta-card";
+      badgeCard.innerHTML = `<span class="badge warn">Unassigned remaining: ${unassignedCount}</span>`;
+      deltaGrid.appendChild(badgeCard);
+    }
 
     // Item-by-item reasoning rows
     const expDiv = $("aiExplanations");

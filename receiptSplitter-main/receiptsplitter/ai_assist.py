@@ -115,7 +115,27 @@ _REMAINING_RE = re.compile(
     r"\bsplit\s+(?:the\s+)?(?:remaining|rest|unassigned)(?:\s+items?)?\s*(?:evenly|equally)?\b",
     re.IGNORECASE,
 )
+_PERSON_REST_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9_'\-]*)\s+(?:had|got|gets|takes|wants|pays(?:\s+for)?)\s+"
+    r"(?:the\s+)?(?:rest|remaining(?:\s+items?)?|everything\s+else|other\s+items?)\b"
+    r"|\b(?:rest|remaining(?:\s+items?)?|everything\s+else|other\s+items?)\s+"
+    r"(?:for|to)\s+([A-Za-z][A-Za-z0-9_'\-]*)\b",
+    re.IGNORECASE,
+)
 _STOPWORDS = {"the", "a", "an", "some", "item", "items", "bill", "everything", "all"}
+_FUZZY_BLOCKLIST = {
+    "rest",
+    "else",
+    "all",
+    "everything",
+    "bill",
+    "tip",
+    "tax",
+    "paid",
+    "remaining",
+    "other",
+    "others",
+}
 
 
 @dataclass
@@ -212,6 +232,8 @@ def _match_items(
     low = cleaned.lower()
     if low in {"everything", "all", "all items"}:
         return [(item, 100, f"Matched all items for '{cleaned}'") for item in items], None
+    if low in _FUZZY_BLOCKLIST or len(low) < 2:
+        return [], None
 
     # Check category keyword match
     cat_key = low.rstrip("s") if low not in CATEGORY_KEYWORDS else low
@@ -450,7 +472,16 @@ class LocalPrototypeAssistant:
             }
 
         clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(prompt) if c.strip()]
+        explicit_clauses: list[str] = []
+        deferred_clauses: list[str] = []
         for clause in clauses:
+            if _REMAINING_RE.search(clause) or _PERSON_REST_RE.search(clause):
+                deferred_clauses.append(clause)
+            else:
+                explicit_clauses.append(clause)
+
+        best_scores: dict[str, int] = {}
+        for clause in explicit_clauses:
             self._handle_clause(
                 clause,
                 request.items,
@@ -460,6 +491,18 @@ class LocalPrototypeAssistant:
                 proposed_extras,
                 explanations,
                 warnings,
+                best_scores,
+            )
+
+        for clause in deferred_clauses:
+            self._handle_rest_clause(
+                clause,
+                request.items,
+                known_people,
+                proposed_assignments,
+                explanations,
+                warnings,
+                best_scores,
             )
 
         return {
@@ -480,8 +523,15 @@ class LocalPrototypeAssistant:
         score: int,
         proposed_assignments: dict[str, dict[str, int]],
         explanations: list[dict[str, Any]],
+        best_scores: dict[str, int] | None = None,
     ) -> None:
-        proposed_assignments[str(item.item_id)] = shares
+        sid = str(item.item_id)
+        if best_scores is not None:
+            prev_score = best_scores.get(sid, 0)
+            if sid in proposed_assignments and prev_score >= 85 and score < 85:
+                return
+            best_scores[sid] = max(prev_score, score)
+        proposed_assignments[sid] = shares
         explanations.append(
             {
                 "item_id": item.item_id,
@@ -491,6 +541,55 @@ class LocalPrototypeAssistant:
                 "score": score,
             }
         )
+
+    def _handle_rest_clause(
+        self,
+        clause: str,
+        items: list[AssistantItem],
+        known_people: list[str],
+        proposed_assignments: dict[str, dict[str, int]],
+        explanations: list[dict[str, Any]],
+        warnings: list[str],
+        best_scores: dict[str, int],
+    ) -> None:
+        person_match = _PERSON_REST_RE.search(clause)
+        if person_match:
+            raw_person = person_match.group(1) or person_match.group(2) or ""
+            person = _resolve_person(raw_person, known_people)
+            if not person:
+                warnings.append(f"Could not determine person for '{clause}'.")
+                return
+            assigned_any = False
+            for item in items:
+                sid = str(item.item_id)
+                if sid not in proposed_assignments and not item.shares:
+                    self._record_assignment(
+                        item,
+                        {person: 1},
+                        f"Assigned remaining item '{item.item}' to {person}.",
+                        95,
+                        proposed_assignments,
+                        explanations,
+                        best_scores,
+                    )
+                    assigned_any = True
+            if not assigned_any:
+                warnings.append("No remaining unassigned items left for that instruction.")
+            return
+
+        if _REMAINING_RE.search(clause):
+            for item in items:
+                sid = str(item.item_id)
+                if sid not in proposed_assignments and not item.shares and known_people:
+                    self._record_assignment(
+                        item,
+                        {p: 1 for p in known_people},
+                        f"Split remaining '{item.item}' evenly.",
+                        95,
+                        proposed_assignments,
+                        explanations,
+                        best_scores,
+                    )
 
     def _handle_clause(
         self,
@@ -502,6 +601,7 @@ class LocalPrototypeAssistant:
         proposed_extras: dict[str, Any],
         explanations: list[dict[str, Any]],
         warnings: list[str],
+        best_scores: dict[str, int],
     ) -> None:
         # 1. Tip
         tip_match = _TIP_RE.search(clause)
@@ -590,6 +690,7 @@ class LocalPrototypeAssistant:
                         95,
                         proposed_assignments,
                         explanations,
+                        best_scores,
                     )
             return
 
@@ -605,6 +706,7 @@ class LocalPrototypeAssistant:
                         90,
                         proposed_assignments,
                         explanations,
+                        best_scores,
                     )
             clause = except_match.group(1).strip()
 
@@ -636,6 +738,7 @@ class LocalPrototypeAssistant:
                             score,
                             proposed_assignments,
                             explanations,
+                            best_scores,
                         )
                     else:
                         warnings.append(
@@ -665,6 +768,7 @@ class LocalPrototypeAssistant:
                     score,
                     proposed_assignments,
                     explanations,
+                    best_scores,
                 )
             return
 
@@ -690,6 +794,7 @@ class LocalPrototypeAssistant:
                     score,
                     proposed_assignments,
                     explanations,
+                    best_scores,
                 )
             return
 
@@ -715,6 +820,7 @@ class LocalPrototypeAssistant:
                         score,
                         proposed_assignments,
                         explanations,
+                        best_scores,
                     )
             return
 
@@ -735,6 +841,7 @@ class LocalPrototypeAssistant:
                         score,
                         proposed_assignments,
                         explanations,
+                        best_scores,
                     )
             return
 
@@ -756,6 +863,7 @@ class LocalPrototypeAssistant:
                         score,
                         proposed_assignments,
                         explanations,
+                        best_scores,
                     )
             return
 
