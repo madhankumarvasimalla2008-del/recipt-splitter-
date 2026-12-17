@@ -915,7 +915,7 @@ app = Starlette(
 
 def main() -> None:
     host = os.environ.get("RECEIPT_WEB_HOST", "127.0.0.1")
-    port = int(os.environ.get("RECEIPT_WEB_PORT", "8000"))
+    port = int(os.environ.get("RECEIPT_WEB_PORT") or os.environ.get("PORT") or "8000")
     uvicorn.run(app, host=host, port=port)
 
 
